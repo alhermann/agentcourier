@@ -1892,16 +1892,18 @@ fn messages_under_way_during_a_rename_come_once() {
     let mut s = Session::open(&a, &a.folder("proj"), "s1");
     let old = b.json(&["status"])["peers"][0]["name"].as_str().unwrap().to_string();
     let mut held = Some(Held::file(&b, "config.toml", true));
-    let renaming = b.cmd(&["rename", &old, "strand"]).spawn().unwrap();
+    let (renaming, started) = (b.cmd(&["rename", &old, "strand"]).spawn().unwrap(), Instant::now());
     let mut sending = vec![];
     for i in 0..60 {
-        if i == 30 {
+        // By the clock: the renaming waits two seconds for the file, and a slow machine sends only a few messages in that time.
+        if started.elapsed() > Duration::from_millis(900) {
             held = None;
         }
         sending.push(s.ask_tool("courier_send", json!({"to": "reader@bee", "text": format!("{i}")})));
         sleep(Duration::from_millis(30));
     }
-    assert!(held.is_none() && renaming.wait_with_output().unwrap().status.success());
+    let o = renaming.wait_with_output().unwrap();
+    assert!(held.is_none() && o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     for id in sending {
         s.result(id);
     }
