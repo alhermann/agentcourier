@@ -1532,23 +1532,29 @@ fn what_is_not_saved_is_not_confirmed() {
 struct Way {
     port: u16,
     left: Arc<AtomicI64>,
+    /// How often everything that was open was cut.
+    cuts: Arc<AtomicI64>,
 }
 
 impl Way {
     fn to(there: &Node) -> Way {
         let (l, left) = (TcpListener::bind("127.0.0.1:0").unwrap(), Arc::new(AtomicI64::new(i64::MAX)));
-        let w = Way { port: l.local_addr().unwrap().port(), left: left.clone() };
+        let cuts = Arc::new(AtomicI64::new(0));
+        let w = Way { port: l.local_addr().unwrap().port(), left: left.clone(), cuts: cuts.clone() };
         let there = there.json(&["status"])["listen"].as_str().unwrap().to_string();
         std::thread::spawn(move || {
             for from in l.incoming().flatten() {
                 let Ok(to) = TcpStream::connect(&there) else { continue };
                 for (mut r, mut w) in [(from.try_clone().unwrap(), to.try_clone().unwrap()), (to, from)] {
-                    let left = left.clone();
+                    let (left, cuts, before) = (left.clone(), cuts.clone(), cuts.load(Ordering::Relaxed));
                     std::thread::spawn(move || {
                         let mut buf = [0; 16384];
                         while let Ok(n @ 1..) = r.read(&mut buf) {
-                            while left.load(Ordering::Relaxed) <= 0 {
+                            while left.load(Ordering::Relaxed) <= 0 && cuts.load(Ordering::Relaxed) == before {
                                 sleep(Duration::from_millis(20));
+                            }
+                            if cuts.load(Ordering::Relaxed) != before {
+                                break;
                             }
                             left.fetch_sub(n as i64, Ordering::Relaxed);
                             if w.write_all(&buf[..n]).is_err() {
@@ -1565,6 +1571,12 @@ impl Way {
 
     fn lets_through(&self, bytes: i64) {
         self.left.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Ends what is open now. Whatever still waits in it is lost: without this, megabytes that the system had buffered
+    /// would arrive even after their sender was killed.
+    fn cut(&self) {
+        self.cuts.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -1689,6 +1701,7 @@ fn a_request_survives_the_end_of_the_node() {
     way.lets_through(2_000_000);
     let sending = s.ask_tool("courier_send_file", json!({"to": "desk@bee", "path": "film.bin"}));
     sleep(Duration::from_secs(3));
+    way.cut();
     a.kill();
     way.lets_through(5_200_000);
     let sent = s.result(sending);
