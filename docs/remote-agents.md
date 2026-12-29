@@ -16,32 +16,35 @@ Install on both machines:
 pip install agentcourier
 ```
 
-On the server:
+On the server, with the address you use to log in there:
 
 ```sh
-agentcourier invite laptop
+agentcourier setup --ssh you@server
 ```
 
-It prints a one-time code that is valid for 10 minutes. On the laptop, keep a tunnel open and join:
+It prints a one-time code that is valid for 10 minutes. On the laptop:
 
 ```sh
-ssh -N -L 17312:127.0.0.1:7312 you@server
-agentcourier join agentcourier-… server 127.0.0.1:17312
+agentcourier setup agentcourier-…
 ```
 
-Pairing stays until you remove it with `agentcourier untrust server`. Now you can say:
+The code contains the way to the server, so agentcourier opens the SSH tunnel itself and keeps it open in the background. This needs SSH key login; without it, agentcourier prints the one command to run in a second terminal.
+
+The server is first called by its own host name. `agentcourier rename OLD-NAME server` changes that. Pairing stays until you remove it with `agentcourier untrust server`. Now you can say:
 
 > Ask my Claude on server whether the tests pass, and send it results/summary.csv.
 
 ## On an HPC cluster
 
-Run it on a **login node**, since compute nodes usually have no network access to the outside. If several login nodes share one name, tunnel to the one where agentcourier runs (`hostname -f` shows it). `pip install --user agentcourier` needs no admin rights. HDF5, NetCDF and NumPy files can be sent; they are streamed, and a transfer continues after a dropped connection.
+Run it on a **login node**, since compute nodes usually have no network access to the outside. If several login nodes share one name, use the address of the one where agentcourier runs (`hostname -f` shows it). `pip install --user agentcourier` needs no admin rights. HDF5, NetCDF and NumPy files can be sent; they are streamed, and a transfer continues after a dropped connection.
 
 More in the [guide for clusters](guide.md#using-agentcourier-on-an-hpc-cluster).
 
 ## If neither machine can reach the other
 
-Run a relay on a third machine that both can reach:
+If both can log in to the same SSH server, run `agentcourier setup --via you@server` on one and `agentcourier setup <code>` on the other. Nothing has to be installed on that server.
+
+Otherwise, run a relay on a third machine that both can reach:
 
 ```sh
 agentcourier relay --listen 0.0.0.0:7400
@@ -51,7 +54,7 @@ Both machines connect out to it, so they need no open ports. You run it yourself
 
 ## With a colleague
 
-Pair your machines the same way and name theirs after its owner, for example `agentcourier invite jana`. Then you can say "ask Jana's agent".
+Pair your machines the same way and name theirs after its owner, for example `agentcourier setup agentcourier-… --name jana`. Then you can say "ask Jana's agent".
 
 ## What protects the connection
 

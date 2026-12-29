@@ -2,29 +2,53 @@ use anyhow::{Context, Result, anyhow, bail};
 use data_encoding::{BASE32_NOPAD, HEXLOWER};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 pub fn valid_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) && !s.bytes().all(|b| b == b'.')
 }
 
+/// Set by `--home`: programs started by an editor or a hook do not see the environment of the shell that set them up.
+static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_home(h: &str) {
+    let _ = HOME.set(std::path::absolute(h).unwrap_or_else(|_| h.into()));
+}
+
+/// The home folder if it is not the default one; whatever we start must be told about it.
+pub fn custom_home() -> Option<PathBuf> {
+    HOME.get().cloned().or_else(|| std::env::var_os("AGENTCOURIER_HOME").map(PathBuf::from))
+}
+
 pub fn home() -> PathBuf {
-    if let Some(h) = std::env::var_os("AGENTCOURIER_HOME") {
-        return h.into();
+    if let Some(h) = custom_home() {
+        return h;
     }
     let base = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_else(|| ".".into());
     PathBuf::from(base).join(".agentcourier")
 }
 
+/// The same for as long as this process runs: a Mac can get another name with every network it joins.
 pub fn hostname() -> String {
-    let h = std::env::var("COMPUTERNAME")
-        .ok()
-        .or_else(|| fs::read_to_string("/proc/sys/kernel/hostname").ok())
-        .or_else(|| std::process::Command::new("hostname").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()))
-        .unwrap_or_default();
-    let h: String = h.trim().chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).take(64).collect();
-    if h.is_empty() { "localhost".into() } else { h }
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let find = || {
+        let h = std::env::var("COMPUTERNAME")
+            .ok()
+            .or_else(|| fs::read_to_string("/proc/sys/kernel/hostname").ok())
+            .or_else(|| std::process::Command::new("hostname").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()))
+            .unwrap_or_default();
+        let h: String = h.trim().chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).take(64).collect();
+        if h.is_empty() { "localhost".into() } else { h }
+    };
+    NAME.get_or_init(find).clone()
+}
+
+/// A folder in a form that can be compared: editors report C:\x\ and c:/x for the same one.
+pub fn same_folder(p: &str) -> String {
+    let p = p.replace('\\', "/");
+    let p = p.trim_end_matches('/');
+    if cfg!(windows) { p.to_lowercase() } else { p.to_string() }
 }
 
 pub const LOCK_FRESH_SECS: u64 = 30;
@@ -32,11 +56,21 @@ pub const LOCK_FRESH_SECS: u64 = 30;
 /// On clusters the home folder is shared between login nodes; only one node may own it.
 /// Returns the other host if its node is alive (heartbeat younger than LOCK_FRESH_SECS).
 pub fn node_elsewhere() -> Option<String> {
+    lock_holder().map(|(host, _)| host).filter(|h| *h != hostname())
+}
+
+/// Whether a node runs on this machine, or is just starting.
+pub fn node_here() -> bool {
+    lock_holder().is_some_and(|(host, pid)| host == hostname() && crate::proc::running(pid))
+}
+
+/// Host and process id in a lock that is not too old.
+fn lock_holder() -> Option<(String, u32)> {
     let s = fs::read_to_string(home().join("node.lock")).ok()?;
     let mut it = s.split_whitespace();
     let (host, ts) = (it.next()?.to_string(), it.next()?.parse::<u64>().ok()?);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    (host != hostname() && now.saturating_sub(ts) < LOCK_FRESH_SECS).then_some(host)
+    (now.saturating_sub(ts) < LOCK_FRESH_SECS).then(|| (host, it.next().and_then(|p| p.parse().ok()).unwrap_or(0)))
 }
 
 pub fn write_lock() {
@@ -45,13 +79,25 @@ pub fn write_lock() {
 }
 
 #[cfg(unix)]
-pub fn socket_path() -> PathBuf {
-    home().join(format!("node-{}.sock", hostname()))
+pub fn socket_path(host: &str) -> PathBuf {
+    let h = home();
+    h.join(socket_name(&h, host))
+}
+
+/// Systems allow only about 100 bytes for the path of a socket. A long host name in a deep home folder gets a short name
+/// instead, which must be the same for a relative and an absolute home folder.
+#[cfg(any(unix, test))]
+fn socket_name(home: &Path, host: &str) -> String {
+    use blake2::{Blake2s256, Digest};
+    let max = if cfg!(target_os = "linux") { 107 } else { 103 };
+    let name = format!("node-{host}.sock");
+    let full = std::path::absolute(home).unwrap_or_else(|_| home.into()).join(&name);
+    if full.as_os_str().len() <= max { name } else { format!("node-{}.sock", HEXLOWER.encode(&Blake2s256::digest(host)[..4])) }
 }
 
 /// Moves data from the project's former names (~/.agentwire, ~/.agora) once, keeping keys and pairings.
 fn migrate_old_home(h: &Path) -> Result<()> {
-    if std::env::var_os("AGENTCOURIER_HOME").is_some() {
+    if custom_home().is_some() {
         return Ok(());
     }
     let Some(parent) = h.parent() else { return Ok(()) };
@@ -70,7 +116,7 @@ fn migrate_old_home(h: &Path) -> Result<()> {
         }
         // Starting with a fresh key instead would silently lose every pairing.
         moved.map_err(|e| anyhow!("could not move {} to {} ({e}); stop the old version (agentwire stop) and try again", old.display(), h.display()))?;
-        eprintln!("agentcourier: moved {} to {}", old.display(), h.display());
+        log!("agentcourier: moved {} to {}", old.display(), h.display());
         return Ok(());
     }
     Ok(())
@@ -103,7 +149,7 @@ fn stop_old_node(old: &Path) {
         c.creation_flags(0x0800_0000);
     }
     if c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) {
-        eprintln!("agentcourier: stopped the old agentwire node (pid {pid})");
+        log!("agentcourier: stopped the old agentwire node (pid {pid})");
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
@@ -153,6 +199,13 @@ pub fn harden_home() {
     }
 }
 
+const OFFLINE_ALERT_SECS: u64 = 600;
+
+/// Versions before 2.4 refuse a file with settings they do not know, so this one is only written if it was changed.
+fn is_offline_alert_default(secs: &u64) -> bool {
+    *secs == OFFLINE_ALERT_SECS
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -162,15 +215,24 @@ pub struct Config {
     pub ipc_port: u16,
     /// Optional command started when a message waits for an agent that is not running. Never receives message text.
     pub wake: Vec<String>,
+    /// Agents `wake` may be started for; empty = every agent on this machine.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wake_agents: Vec<String>,
     /// Display name shown to paired machines (self-declared). Empty = OS user name.
     pub owner: String,
     /// Desktop notification when a message or file arrives (sender name only).
     pub notify: bool,
+    /// Seconds without a connection to a machine after which sessions that write with it are told; 0 = never.
+    #[serde(skip_serializing_if = "is_offline_alert_default")]
+    pub offline_alert_secs: u64,
     pub guard: GuardCfg,
     pub files: FilesCfg,
     /// A relay this machine joined; peers with addr = "relay" are reached through it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relay: Option<crate::relay::RelayLink>,
+    /// SSH tunnels the node keeps open.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tunnel: Vec<crate::tunnel::Tunnel>,
     pub peer: Vec<Peer>,
 }
 
@@ -180,11 +242,14 @@ impl Default for Config {
             listen: "127.0.0.1:7312".into(),
             ipc_port: 7313,
             wake: vec![],
+            wake_agents: vec![],
             owner: String::new(),
             notify: true,
+            offline_alert_secs: OFFLINE_ALERT_SECS,
             guard: GuardCfg::default(),
             files: FilesCfg::default(),
             relay: None,
+            tunnel: vec![],
             peer: vec![],
         }
     }
@@ -249,12 +314,23 @@ impl Config {
     pub fn peer(&self, name: &str) -> Option<&Peer> {
         self.peer.iter().find(|p| p.name == name)
     }
+    /// `want`, or `want-2`, `want-3`, ... so that no name a machine suggests can replace a paired one.
+    pub fn free_peer_name(&self, want: &str) -> String {
+        let want: String = want.chars().take(56).collect();
+        let mut name = want.clone();
+        let mut i = 2;
+        while self.peer(&name).is_some() {
+            name = format!("{want}-{i}");
+            i += 1;
+        }
+        name
+    }
 }
 
 pub fn load() -> Result<Config> {
     let path = home().join("config.toml");
-    match fs::read_to_string(&path) {
-        Ok(s) => {
+    match read_own(&path)? {
+        Some(s) => {
             let mut c: Config = toml::from_str(&s).with_context(|| format!("parse {}", path.display()))?;
             // Versions before 2.3 wrote their file limits into every config, so these exact values were defaults, not
             // choices. They move to the new defaults once; a value set later is kept.
@@ -280,18 +356,20 @@ pub fn load() -> Result<Config> {
             }
             Ok(c)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(e.into()),
+        None => Ok(Config::default()),
     }
 }
 
 pub fn save(c: &Config) -> Result<()> {
-    let dir = ensure_home()?;
-    let body = toml::to_string(c)?;
-    let tmp = dir.join("config.toml.tmp");
-    write_private(&tmp, format!("# agentcourier configuration (rewritten by agentcourier commands)\n{body}").as_bytes())?;
-    fs::rename(&tmp, dir.join("config.toml"))?;
-    Ok(())
+    let text = format!("# agentcourier configuration (rewritten by agentcourier commands)\n{}", toml::to_string(c)?);
+    let (path, started) = (ensure_home()?.join("config.toml"), std::time::Instant::now());
+    loop {
+        match replace_private(&path, text.as_bytes()) {
+            // Another program can have it at the moment. Giving up at once would use up a pairing code for nothing.
+            Err(_) if started.elapsed().as_secs() < 2 => std::thread::sleep(std::time::Duration::from_millis(50)),
+            r => return r,
+        }
+    }
 }
 
 /// Opens a file for appending, readable only by the owner.
@@ -322,7 +400,7 @@ pub struct Identity {
 
 pub fn identity() -> Result<Identity> {
     let path = ensure_home()?.join("key");
-    if let Ok(s) = fs::read_to_string(&path) {
+    if let Some(s) = read_own(&path)? {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -338,20 +416,20 @@ pub fn identity() -> Result<Identity> {
         });
     }
     let kp = snow::Builder::new(crate::wire::PATTERN.parse()?).generate_keypair().map_err(|e| anyhow!("keygen: {e:?}"))?;
-    write_private(&path, format!("{}\n{}\n", HEXLOWER.encode(&kp.private), HEXLOWER.encode(&kp.public)).as_bytes())?;
+    replace_private(&path, format!("{}\n{}\n", HEXLOWER.encode(&kp.private), HEXLOWER.encode(&kp.public)).as_bytes())?;
     identity()
 }
 
 pub fn ipc_token() -> Result<String> {
     let path = ensure_home()?.join("ipc.token");
-    if let Ok(t) = fs::read_to_string(&path) {
+    if let Some(t) = read_own(&path)? {
         // A non-hex token would turn into an empty, publicly known MAC key.
         if t.trim().len() == 64 && HEXLOWER.decode(t.trim().as_bytes()).is_ok() {
             return Ok(t.trim().to_string());
         }
     }
     let t = random_hex(32);
-    write_private(&path, t.as_bytes())?;
+    replace_private(&path, t.as_bytes())?;
     Ok(t)
 }
 
@@ -361,7 +439,21 @@ pub fn random_hex(n: usize) -> String {
     HEXLOWER.encode(&b)
 }
 
-pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+/// Reads one of our own files; None if there is none. Another program can have it at the moment, such as a virus scanner.
+/// Then this waits: going on without the key, for example, would mean a new one, and the end of every pairing.
+pub fn read_own(path: &Path) -> Result<Option<String>> {
+    let started = std::time::Instant::now();
+    loop {
+        match fs::read_to_string(path) {
+            Ok(s) => return Ok(Some(s)),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::InvalidData || started.elapsed().as_secs() >= 2 => return Err(e).with_context(|| format!("{} cannot be read", path.display())),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+}
+
+fn create_private(path: &Path) -> std::io::Result<fs::File> {
     let mut o = fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -369,6 +461,55 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    o.open(path)?.write_all(data)?;
+    o.open(path)
+}
+
+pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    Ok(create_private(path)?.write_all(data)?)
+}
+
+/// Replaces a file in one step: after a crash or a power cut, there is either the old or the new one.
+pub fn replace_private(path: &Path, data: &[u8]) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let mut f = create_private(Path::new(&tmp))?;
+    f.write_all(data)?;
+    on_disk(&f)?;
+    drop(f);
+    fs::rename(&tmp, path)?;
+    // The new name, too.
+    #[cfg(windows)]
+    if let Ok(f) = fs::OpenOptions::new().write(true).open(path) {
+        let _ = f.sync_all();
+    }
+    #[cfg(unix)]
+    if let Some(d) = path.parent().and_then(|d| fs::File::open(d).ok()) {
+        let _ = d.sync_all();
+    }
     Ok(())
+}
+
+/// Waits until a file is on disk. Some systems only say now that there was no room for it, such as a home folder on a
+/// server. Not every file system can do this, which is no error.
+pub fn on_disk(f: &fs::File) -> std::io::Result<()> {
+    f.sync_data().or_else(|e| {
+        let not_stored = matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) || cfg!(unix) && e.raw_os_error() == Some(5);
+        if not_stored { Err(e) } else { Ok(()) }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_socket_path_gets_a_short_name() {
+        let host = "a-machine-with-a-long-name.cluster.example.org";
+        assert_eq!(socket_name(Path::new("/home/me/.agentcourier"), "laptop"), "node-laptop.sock");
+        let deep = std::env::temp_dir().join("x".repeat(60));
+        let short = socket_name(&deep, host);
+        assert!(short.len() == "node-12345678.sock".len() && short.starts_with("node-"), "{short}");
+        assert_eq!(short, socket_name(&deep.join("y"), host));
+        assert_ne!(short, socket_name(&deep, "another-machine-with-a-long-name.cluster.example.org"));
+    }
 }

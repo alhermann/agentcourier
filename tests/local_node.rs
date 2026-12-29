@@ -65,6 +65,48 @@ impl Drop for Node {
     }
 }
 
+/// Asking for help shows it and never runs the command. As the text of a message, `-h` is only text.
+#[test]
+fn asking_for_help_does_not_run_the_command() {
+    let n = Node::start("help");
+    let said = |args: &[&str]| {
+        let out = n.cmd(args).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    };
+    let help = said(&["help"]);
+    assert!(help.0 && help.1.contains("agentcourier setup <code>"), "{help:?}");
+    for args in [&["--help"][..], &["-h"], &["setup", "--help"], &["setup", "-h"], &["stop", "--help"], &["stop", "-h"], &["send", "desk", "--help"]] {
+        assert_eq!(said(args), help, "{args:?}");
+    }
+    assert_ne!(said(&["send", "desk", "-h"]).1, help.1);
+    let typo = n.cmd(&["setp"]).output().unwrap();
+    assert!(!typo.status.success() && typo.stdout.is_empty() && String::from_utf8_lossy(&typo.stderr).contains("unknown command setp"), "{typo:?}");
+}
+
+/// `setup --undo` takes only our hook out of Claude Code's settings, and says so only if there was one.
+#[test]
+fn undo_removes_only_our_hook() {
+    let n = Node::start("undo");
+    // Also the home folder and PATH, so that no Claude Code of this machine is found.
+    let dir = Path::new(DIR).join("undo").join("claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("settings.json");
+    let other = r#"{"hooks": [{"type": "command", "command": "beep"}]}"#;
+    let ours = r#"{"hooks": [{"type": "command", "command": "agentcourier", "args": ["wait", "--hook"]}]}"#;
+    std::fs::write(&file, format!(r#"{{"model": "opus", "hooks": {{"Stop": [{other}, {ours}], "SessionStart": [{ours}]}}}}"#)).unwrap();
+    let undo = || {
+        let out = n.cmd(&["setup", "--undo"]).env("CLAUDE_CONFIG_DIR", &dir).env("HOME", &dir).env("USERPROFILE", &dir).env("PATH", &dir).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let said = undo();
+    assert!(said.starts_with("Removed the agentcourier hook from"), "{said}");
+    let left = std::fs::read(&file).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&left).unwrap(), serde_json::from_str::<Value>(&format!(r#"{{"model": "opus", "hooks": {{"Stop": [{other}]}}}}"#)).unwrap());
+    let said = undo();
+    assert!(said.starts_with("There was no agentcourier hook in"), "{said}");
+    assert_eq!(std::fs::read(&file).unwrap(), left);
+}
+
 /// Issue #201: a reader killed while it waits must not take a message that arrives after it is gone.
 #[test]
 fn killed_reader_leaves_held_message_for_next_reader() {

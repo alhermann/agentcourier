@@ -3,12 +3,12 @@
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const tool = { copilot: 'Copilot', claude: 'Claude Code', codex: 'Codex' };
   const how = {
-    claude: 'With the channels flag, the message appears in the running session.',
+    claude: 'The message wakes the session, which reads and answers it.',
     codex: 'Codex reads it with courier_inbox. Tell it "check agentcourier".',
     copilot: 'VS Code shows a notice; one click asks Copilot to read it.'
   };
   const add = {
-    claude: ['The flag is needed on every start, because channels are a research preview.', 'claude mcp add --scope user agentcourier -- agentcourier mcp --channel\nclaude --dangerously-load-development-channels server:agentcourier'],
+    claude: ['For all projects, in the terminal and in VS Code. Then open a new session.', 'agentcourier setup'],
     codex: ['In <code>~/.codex/config.toml</code>.', '[mcp_servers.agentcourier]\ncommand = "agentcourier"\nargs = ["mcp"]'],
     copilot: ['In your user <code>mcp.json</code> (Command Palette: MCP: Open User Configuration). Run <code>agentcourier vscode</code> once for message notices.', '{\n  "servers": {\n    "agentcourier": {\n      "type": "stdio",\n      "command": "agentcourier",\n      "args": ["mcp"]\n    }\n  }\n}']
   };
@@ -25,14 +25,15 @@
     const s = [step(here ? 'Install' : 'Install on both machines', '', 'pip install agentcourier')];
     if (here) [...new Set([f, t])].forEach(x => s.push(step(`Add it to ${tool[x]}`, ...add[x])));
     else {
-      s.push(step(`Here, add it to ${tool[f]}`, ...add[f]));
-      s.push(step(`${w === 'server' ? 'On the server' : "On Jana's machine"}, add it to ${tool[t]}`, ...add[t]));
+      // setup adds Claude Code by itself; the other tools need their own entry.
+      if (f !== 'claude') s.push(step(`Here, add it to ${tool[f]}`, ...add[f]));
+      if (t !== 'claude') s.push(step(`${w === 'server' ? 'On the server' : "On Jana's machine"}, add it to ${tool[t]}`, ...add[t]));
       s.push(w === 'server'
-        ? step('On the server, make a code', 'It works once, for 10 minutes.', 'agentcourier invite laptop')
-        : step('On Jana\'s machine, make a code', 'It works once, for 10 minutes. Send it through a channel you trust.', 'agentcourier invite max'));
-      s.push(step('Here, join', 'The address is how this machine reaches the other one, here through an SSH tunnel.', w === 'server'
-        ? 'ssh -N -L 17312:127.0.0.1:7312 you@server\nagentcourier join agentcourier-… server 127.0.0.1:17312'
-        : 'ssh -N -L 17312:127.0.0.1:7312 you@janas-machine\nagentcourier join agentcourier-… jana 127.0.0.1:17312'));
+        ? step('On the server', 'Prints a code that works once, for 10 minutes. The address is the one you log in with.', 'agentcourier setup --ssh you@server')
+        : step('On Jana\'s machine', 'Prints a code that works once, for 10 minutes. It uses an SSH server you both can log in to. Send the code through a channel you trust.', 'agentcourier setup --via jana@server'));
+      s.push(step('Here, paste the code', 'agentcourier opens the SSH tunnel and pairs the machines.', w === 'server'
+        ? 'agentcourier setup agentcourier-… --name server'
+        : 'agentcourier setup agentcourier-… --name jana --via you@server'));
     }
     s.push(step('Say it', '', ask));
     steps.innerHTML = s.join('');

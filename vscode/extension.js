@@ -68,7 +68,7 @@ function onEvent(ev) {
       });
     }
   } else if (ev.ev === 'read' && isMine(ev.to)) {
-    unread = 0;
+    unread = ev.left || 0;
   }
   render();
 }

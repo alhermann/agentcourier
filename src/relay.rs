@@ -283,7 +283,7 @@ pub async fn serve(listen: Option<String>) -> Result<()> {
         Ok((f.listen.clone(), f.member.len()))
     })?;
     let l = TcpListener::bind(&addr).await.map_err(|e| anyhow!("relay cannot listen on {addr}: {e}"))?;
-    eprintln!("agentcourier relay {} listening on {addr} ({members} members)", config::encode_key(&me.public));
+    log!("agentcourier relay {} listening on {addr} ({members} members)", config::encode_key(&me.public));
     run(l, me).await
 }
 
@@ -350,7 +350,7 @@ impl Relay {
             sleep(Duration::from_secs(1)).await;
             return Ok(());
         };
-        eprintln!("relay: {name} joined");
+        log!("relay: {name} joined");
         reply(w, json!({"ok": true, "name": name})).await
     }
 
@@ -358,7 +358,7 @@ impl Relay {
         let id = self.ids.fetch_add(1, Ordering::Relaxed);
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         self.listening.lock().unwrap().insert(key, (id, tx));
-        eprintln!("relay: {name} online");
+        log!("relay: {name} online");
         let _ = reply(&mut w, json!({"ok": true})).await;
         let mut check = tokio::time::interval(MEMBER_CHECK);
         loop {
@@ -379,7 +379,7 @@ impl Relay {
         if l.get(&key).is_some_and(|(i, _)| *i == id) {
             l.remove(&key);
         }
-        eprintln!("relay: {name} offline");
+        log!("relay: {name} offline");
         Ok(())
     }
 
@@ -425,9 +425,9 @@ impl Relay {
             return reply(&mut w, json!({"error": "that machine did not answer"})).await;
         };
         reply(&mut w, json!({"ok": true})).await?;
-        eprintln!("relay: {name} -> {to_name} connected");
+        log!("relay: {name} -> {to_name} connected");
         splice(r, w, br, bw, [key, to]).await;
-        eprintln!("relay: {name} -> {to_name} closed");
+        log!("relay: {name} -> {to_name} closed");
         Ok(())
     }
 

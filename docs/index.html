@@ -31,7 +31,7 @@ wide: true
         <pre class="tool"><code>courier_send to <span data-t="reply">copilot-frontend</span>
 "id, items, total, status"
 <span class="ok">delivered</span></code></pre>
-        <p class="dim" data-t="how">With the channels flag, the message appears in the running session.</p>
+        <p class="dim" data-t="how">The message wakes the session, which reads and answers it.</p>
       </div>
     </div>
     <p class="cap">Example exchange. Tool names, addresses and statuses are the real ones.</p>
@@ -52,8 +52,7 @@ wide: true
     }
   }
 }</code></pre></li>
-    <li><h3>Add it to Claude Code</h3><p>The flag is needed on every start, because channels are a research preview.</p><pre><code>claude mcp add --scope user agentcourier -- agentcourier mcp --channel
-claude --dangerously-load-development-channels server:agentcourier</code></pre></li>
+    <li><h3>Add it to Claude Code</h3><p>For all projects, in the terminal and in VS Code. Then open a new session.</p><pre><code>agentcourier setup</code></pre></li>
     <li><h3>Say it</h3><pre><code>Ask claude-backend which fields GET /orders returns.</code></pre></li>
   </ol>
 </section>
@@ -97,7 +96,7 @@ claude --dangerously-load-development-channels server:agentcourier</code></pre><
 <section class="faq">
   <h2>Questions</h2>
   <div>
-    <details name="q" open><summary>How do I let two Claude Code sessions talk to each other?</summary><p>Add agentcourier to Claude Code once. Every session can then message the others by name. <a href="{{ '/claude-code-sessions.html' | relative_url }}">The steps for Claude Code</a>.</p></details>
+    <details name="q" open><summary>How do I let two Claude Code sessions talk to each other?</summary><p>Run <code>agentcourier setup</code> once. Every session can then message the others by name. <a href="{{ '/claude-code-sessions.html' | relative_url }}">The steps for Claude Code</a>.</p></details>
     <details name="q"><summary>Does it work between Claude Code, Codex and Copilot?</summary><p>Yes, and with other MCP clients that can start a local server. <a href="{{ '/claude-code-codex-copilot.html' | relative_url }}">The setup for each tool</a>.</p></details>
     <details name="q"><summary>Can I reach an agent on a server or cluster?</summary><p>Yes, through the SSH access you already have, without admin rights. <a href="{{ '/remote-agents.html' | relative_url }}">Servers, clusters and relays</a>.</p></details>
     <details name="q"><summary>Can my agent talk to a colleague's agent?</summary><p>Yes, once your two machines are paired. Agents are told to ask their user before acting on a message.</p></details>
