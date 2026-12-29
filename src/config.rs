@@ -80,7 +80,19 @@ pub fn write_lock() {
 
 #[cfg(unix)]
 pub fn socket_path(host: &str) -> PathBuf {
-    home().join(format!("node-{host}.sock"))
+    let h = home();
+    h.join(socket_name(&h, host))
+}
+
+/// Systems allow only about 100 bytes for the path of a socket. A long host name in a deep home folder gets a short name
+/// instead, which must be the same for a relative and an absolute home folder.
+#[cfg(any(unix, test))]
+fn socket_name(home: &Path, host: &str) -> String {
+    use blake2::{Blake2s256, Digest};
+    let max = if cfg!(target_os = "linux") { 107 } else { 103 };
+    let name = format!("node-{host}.sock");
+    let full = std::path::absolute(home).unwrap_or_else(|_| home.into()).join(&name);
+    if full.as_os_str().len() <= max { name } else { format!("node-{}.sock", HEXLOWER.encode(&Blake2s256::digest(host)[..4])) }
 }
 
 /// Moves data from the project's former names (~/.agentwire, ~/.agora) once, keeping keys and pairings.
@@ -484,4 +496,20 @@ pub fn on_disk(f: &fs::File) -> std::io::Result<()> {
         let not_stored = matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) || cfg!(unix) && e.raw_os_error() == Some(5);
         if not_stored { Err(e) } else { Ok(()) }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_socket_path_gets_a_short_name() {
+        let host = "a-machine-with-a-long-name.cluster.example.org";
+        assert_eq!(socket_name(Path::new("/home/me/.agentcourier"), "laptop"), "node-laptop.sock");
+        let deep = std::env::temp_dir().join("x".repeat(60));
+        let short = socket_name(&deep, host);
+        assert!(short.len() == "node-12345678.sock".len() && short.starts_with("node-"), "{short}");
+        assert_eq!(short, socket_name(&deep.join("y"), host));
+        assert_ne!(short, socket_name(&deep, "another-machine-with-a-long-name.cluster.example.org"));
+    }
 }
