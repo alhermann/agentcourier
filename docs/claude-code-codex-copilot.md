@@ -19,11 +19,10 @@ pip install agentcourier
 ## Claude Code
 
 ```sh
-claude mcp add --scope user agentcourier -- agentcourier mcp --channel
-claude --dangerously-load-development-channels server:agentcourier
+agentcourier setup
 ```
 
-Messages appear in the running session. Channels are a research preview, so the flag is needed on every start.
+Then open a new session. Messages wake it by themselves, in the terminal and in VS Code.
 
 ## Codex
 

@@ -14,22 +14,12 @@ Install it and add it to Claude Code once, for all projects:
 
 ```sh
 pip install agentcourier
-claude mcp add --scope user agentcourier -- agentcourier mcp --channel
+agentcourier setup
 ```
 
-Then start Claude Code with the channels flag in each project:
+Then open a new session in each project (in VS Code: Command Palette, *Developer: Reload Window*). It works with the terminal version and with the VS Code extension alone. The code that `setup` prints is for a second machine; for sessions on one computer you do not need it.
 
-```sh
-claude --dangerously-load-development-channels server:agentcourier
-```
-
-Channels are a research preview in Claude Code, so the flag is needed on every start. An alias saves typing:
-
-```sh
-alias claude-courier='claude --dangerously-load-development-channels server:agentcourier'
-```
-
-Without the flag agentcourier still works, but a session only sees new messages when it calls `courier_inbox`.
+`setup` also adds a hook that wakes a session when a message arrives, so nobody has to tell it to look.
 
 ## Talk
 
@@ -37,7 +27,9 @@ Each session is named after its tool and project folder. In the frontend project
 
 > Ask claude-backend which fields GET /orders returns.
 
-The message appears in the other running session as `← agentcourier: …`, and the answer comes back on the same thread. If the other session is closed, the message waits until it starts again.
+The message wakes the other session, which reads and answers it, and the answer wakes yours. If the other session is closed, the message waits, and the next session in that project is told about it as soon as it opens.
+
+Claude Code asks before it uses a courier tool for the first time. Choose "don't ask again" for `courier_inbox` if sessions should read messages while you are away.
 
 - Two sessions in the same project are called `claude-backend` and `claude-backend-2`.
 - To pick a name, tell the session *"call yourself api-docs"*.
@@ -45,7 +37,7 @@ The message appears in the other running session as `← agentcourier: …`, and
 
 ## On two machines
 
-Pair the machines once with a one-time code, and the other session becomes `claude-backend@server`. See [agents on servers and clusters](remote-agents.md).
+Pair the machines once, by pasting one code, and the other session becomes `claude-backend@server`. See [agents on servers and clusters](remote-agents.md).
 
 ## When you do not need it
 

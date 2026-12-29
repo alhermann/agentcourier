@@ -1,6 +1,6 @@
 [package]
 name = "agentcourier"
-version = "2.3.2"
+version = "2.4.0-dev"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -19,7 +19,7 @@ getrandom = "0.3"
 ml-kem = { version = "0.3.4", features = ["getrandom"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 snow = { version = "0.10", default-features = false, features = ["use-chacha20poly1305", "use-blake2", "use-curve25519", "use-getrandom"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "sync", "time", "process", "fs"] }
 toml = "0.8"
@@ -28,3 +28,13 @@ toml = "0.8"
 lto = true
 codegen-units = 1
 strip = true
+
+[features]
+# Builds tests/support/fake_ssh.rs, which stands in for ssh in two tests. Off by default: a small unsigned program that
+# forwards ports is what endpoint protection on work computers blocks and reports.
+test-ssh = []
+
+[[example]]
+name = "fake_ssh"
+path = "tests/support/fake_ssh.rs"
+required-features = ["test-ssh"]
